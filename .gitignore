@@ -1,5 +1,6 @@
 # Secrets & environment
 .env
+*.session*
 
 # Virtual environment
 venv/

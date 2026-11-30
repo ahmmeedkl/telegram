@@ -149,3 +149,29 @@ async def task_control_callback(update: Update, context: ContextTypes.DEFAULT_TY
     elif action == "dl_retry":
         task = await manager.retry_task(context.bot, task_id)
         await query.answer("🔄 جاري إعادة المحاولة..." if task else "تعذرت إعادة المحاولة")
+
+
+async def deliver_choice_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle user delivery choice buttons for files > 50MB (compress/split/audio/setup2gb)."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    parts = query.data.split(":")
+    if len(parts) < 3:
+        await query.answer()
+        return
+    _, task_id, choice = parts[0], parts[1], parts[2]
+    _, _, manager, _ = get_services(context)
+    state = manager.start_pending_choice(context.bot, task_id, choice)
+    if state == "missing":
+        await query.answer("انتهت صلاحية المهمة أو تم حذف الملف المؤقت.", show_alert=True)
+    elif state == "busy":
+        await query.answer("⏳ جاري معالجة هذا الملف بالفعل، يُرجى الانتظار...", show_alert=False)
+    else:
+        labels = {
+            "compress": "🗜️ جاري ضغط الفيديو إلى ملف واحد كامل...",
+            "split": "✂️ جاري تقسيم الفيديو لأجزاء بنفس الجودة...",
+            "audio": "🎵 جاري استخراج الصوت كاملًا...",
+            "setup2gb": "🚀 تم عرض خطوات التفعيل حتى 2GB",
+        }
+        await query.answer(labels.get(choice, "جاري التنفيذ..."))

@@ -42,7 +42,7 @@ from handlers.history_settings import (
     set_cycle_callback,
     settings_callback,
 )
-from handlers.playlist import playlist_action_callback, task_control_callback
+from handlers.playlist import deliver_choice_callback, playlist_action_callback, task_control_callback
 from handlers.start import (
     help_command_or_callback,
     home_callback,
@@ -53,6 +53,7 @@ from handlers.start import (
 from services.ai_service import AIService
 from services.conversion_service import ConversionService
 from services.download_manager import DownloadManager
+from services.mtproto_service import MTProtoService
 from services.storage_service import StorageService
 from services.subtitle_service import SubtitleService
 from services.ytdlp_service import YtDlpService
@@ -68,7 +69,8 @@ async def post_init(application: Application) -> None:
     storage = StorageService()
     conversion = ConversionService()
     subtitle = SubtitleService()
-    manager = DownloadManager(db, ytdlp, storage=storage)
+    mtproto = MTProtoService()
+    manager = DownloadManager(db, ytdlp, storage=storage, conversion=conversion, mtproto=mtproto)
     ai = AIService()
 
     application.bot_data["db"] = db
@@ -76,14 +78,23 @@ async def post_init(application: Application) -> None:
     application.bot_data["storage"] = storage
     application.bot_data["conversion"] = conversion
     application.bot_data["subtitle"] = subtitle
+    application.bot_data["mtproto"] = mtproto
     application.bot_data["manager"] = manager
     application.bot_data["ai"] = ai
 
     recovered = await manager.recover_pending_tasks(application.bot)
-    logger.info("Media Bot initialized (recovered %s pending tasks).", recovered)
+    mode_label = (
+        "Local Bot API (2GB)"
+        if config.has_local_bot_api
+        else ("MTProto (2GB)" if config.has_mtproto_credentials else "Standard 50MB + Smart Compress/Split")
+    )
+    logger.info("Media Bot initialized (recovered %s pending tasks, upload mode=%s).", recovered, mode_label)
 
 
 async def post_shutdown(application: Application) -> None:
+    mtproto: MTProtoService | None = application.bot_data.get("mtproto")
+    if mtproto is not None:
+        await mtproto.close()
     db: Database | None = application.bot_data.get("db")
     if db is not None:
         await db.close()
@@ -130,15 +141,23 @@ def build_application() -> Application:
         pool_timeout=30.0,
         http_version="1.1",
     )
-    app = (
+    builder = (
         Application.builder()
         .token(config.telegram_bot_token)
         .request(request_config)
         .get_updates_request(get_updates_request)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
-        .build()
     )
+    if config.has_local_bot_api:
+        local_base = config.telegram_local_api_url.rstrip("/")
+        builder = (
+            builder
+            .base_url(f"{local_base}/bot")
+            .base_file_url(f"{local_base}/file/bot")
+            .local_mode(True)
+        )
+    app = builder.build()
 
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command_or_callback))
@@ -174,6 +193,9 @@ def build_application() -> Application:
         CallbackQueryHandler(
             task_control_callback, pattern=r"^(dl_pause|dl_resume|dl_cancel|dl_retry):[a-z0-9]+$"
         )
+    )
+    app.add_handler(
+        CallbackQueryHandler(deliver_choice_callback, pattern=r"^dl_deliver:[a-z0-9]+:[a-z0-9]+$")
     )
 
     app.add_handler(CallbackQueryHandler(manager_overview_callback, pattern=r"^mgr:[a-z]+$"))

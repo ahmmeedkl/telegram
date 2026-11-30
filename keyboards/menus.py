@@ -160,9 +160,11 @@ def build_settings_keyboard(user: Dict[str, Any]) -> InlineKeyboardMarkup:
     q = user.get("default_quality", "720")
     m = "صوت" if user.get("default_mode") == "audio" else "فيديو"
     aq = user.get("audio_quality", "192")
-    mx = user.get("max_file_mb", 49)
+    mx = user.get("max_file_mb", 1024)
     cc = user.get("max_concurrent", 2)
     ac = "نعم ✅" if user.get("auto_cleanup", 1) else "لا ❌"
+    lfm_map = {"ask": "❓ اسألني", "compress": "🗜️ ضغط واحد", "split": "✂️ تقسيم أجزاء"}
+    lfm = lfm_map.get(str(user.get("large_file_mode", "ask")), "❓ اسألني")
     rd = "مفصّل" if user.get("result_display", "detailed") == "detailed" else "مختصر"
     lang = "العربية" if user.get("language", "ar") == "ar" else "English"
 
@@ -179,6 +181,9 @@ def build_settings_keyboard(user: Dict[str, Any]) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(f"⚡ التزامن: {cc}", callback_data="set_cycle:max_concurrent"),
                 InlineKeyboardButton(f"🧹 حذف المؤقت: {ac}", callback_data="set_cycle:auto_cleanup"),
+            ],
+            [
+                InlineKeyboardButton(f"📦 >50MB: {lfm}", callback_data="set_cycle:large_file_mode"),
             ],
             [
                 InlineKeyboardButton(f"📋 العرض: {rd}", callback_data="set_cycle:result_display"),

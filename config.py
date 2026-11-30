@@ -22,10 +22,27 @@ def _parse_int_list(raw: str) -> List[int]:
     return result
 
 
+def _parse_int_or_zero(raw: str) -> int:
+    cleaned = raw.strip()
+    return int(cleaned) if cleaned.isdigit() else 0
+
+
 @dataclass(frozen=True)
 class Config:
     telegram_bot_token: str = field(
         default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    )
+    telegram_api_id: int = field(
+        default_factory=lambda: _parse_int_or_zero(os.getenv("TELEGRAM_API_ID", ""))
+    )
+    telegram_api_hash: str = field(
+        default_factory=lambda: os.getenv("TELEGRAM_API_HASH", "").strip()
+    )
+    telegram_local_api_url: str = field(
+        default_factory=lambda: os.getenv("TELEGRAM_LOCAL_API_URL", "").strip()
+    )
+    telegram_cache_chat: str = field(
+        default_factory=lambda: os.getenv("TELEGRAM_CACHE_CHAT", "").strip()
     )
     admin_ids: List[int] = field(
         default_factory=lambda: _parse_int_list(os.getenv("ADMIN_IDS", ""))
@@ -77,6 +94,14 @@ class Config:
 
     def is_admin(self, user_id: int) -> bool:
         return user_id in self.admin_ids
+
+    @property
+    def has_mtproto_credentials(self) -> bool:
+        return bool(self.telegram_api_id > 0 and self.telegram_api_hash and self.telegram_bot_token)
+
+    @property
+    def has_local_bot_api(self) -> bool:
+        return bool(self.telegram_local_api_url)
 
 
 config = Config()

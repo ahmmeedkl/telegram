@@ -34,6 +34,28 @@ def has_ffmpeg() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def detect_js_runtimes() -> Dict[str, Dict[str, str]]:
+    """Detect available JS runtime (node/deno/bun/qjs) so yt-dlp-ejs solves YouTube challenges."""
+    runtimes: Dict[str, Dict[str, str]] = {}
+    for name in ("deno", "node", "bun", "qjs"):
+        path = shutil.which(name)
+        if path:
+            runtimes[name] = {"path": path}
+    return runtimes
+
+
+def _build_base_ydl_opts() -> Dict[str, Any]:
+    opts: Dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+    }
+    runtimes = detect_js_runtimes()
+    if runtimes:
+        opts["js_runtimes"] = runtimes
+    return opts
+
+
 def _build_quality_options(formats: List[Dict[str, Any]]) -> List[Dict[str, str]]:
     """Extract clean video/audio quality choices with estimated sizes when available."""
     by_height: Dict[int, int] = {}
@@ -83,8 +105,7 @@ class YtDlpService:
 
         def _extract() -> Dict[str, Any]:
             opts = {
-                "quiet": True,
-                "no_warnings": True,
+                **_build_base_ydl_opts(),
                 "extract_flat": "in_playlist",
                 "skip_download": True,
             }
@@ -151,8 +172,7 @@ class YtDlpService:
 
         def _search() -> Dict[str, Any]:
             opts = {
-                "quiet": True,
-                "no_warnings": True,
+                **_build_base_ydl_opts(),
                 "extract_flat": True,
                 "skip_download": True,
             }
@@ -223,14 +243,14 @@ class YtDlpService:
         def _run_download() -> Dict[str, Any]:
             outtmpl = str(output_dir / "%(id)s_%(autonumber)s.%(ext)s")
             opts: Dict[str, Any] = {
-                "quiet": True,
-                "no_warnings": True,
+                **_build_base_ydl_opts(),
                 "outtmpl": outtmpl,
                 "noplaylist": True,
                 "progress_hooks": [_hook],
-                "retries": 3,
-                "fragment_retries": 3,
-                "concurrent_fragment_downloads": 4,
+                "retries": 6,
+                "fragment_retries": 6,
+                "continuedl": True,
+                "concurrent_fragment_downloads": 2,
             }
 
             if mode == "audio":
@@ -264,13 +284,22 @@ class YtDlpService:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=True)
             except yt_dlp.utils.DownloadError as exc:
-                if "Requested format is not available" not in str(exc):
+                err_txt = str(exc)
+                if "Requested format is not available" in err_txt:
+                    logger.info("Falling back to safe yt-dlp format for %s (ffmpeg=%s)", url, ffmpeg_ok)
+                    fallback_opts = dict(opts)
+                    fallback_opts["format"] = "bv*+ba/b" if ffmpeg_ok else "b/best"
+                    with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                elif "403" in err_txt or "Forbidden" in err_txt:
+                    logger.info("HTTP 403 hit for %s, retrying single-stream with fresh session", url)
+                    fallback_opts = dict(opts)
+                    fallback_opts["concurrent_fragment_downloads"] = 1
+                    fallback_opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "web"]}}
+                    with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                else:
                     raise
-                logger.info("Falling back to safe yt-dlp format for %s (ffmpeg=%s)", url, ffmpeg_ok)
-                fallback_opts = dict(opts)
-                fallback_opts["format"] = "bv*+ba/b" if ffmpeg_ok else "b/best"
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
 
             with yt_dlp.YoutubeDL(opts) as ydl_prep:
                 filename = ydl_prep.prepare_filename(info)

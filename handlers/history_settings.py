@@ -20,6 +20,7 @@ _SETTING_CYCLES: Dict[str, List[Any]] = {
     "max_file_mb": [1024, 500, 200, 49],
     "max_concurrent": [1, 2, 3],
     "auto_cleanup": [1, 0],
+    "large_file_mode": ["ask", "compress", "split"],
     "result_display": ["detailed", "compact"],
     "language": ["ar", "en"],
 }

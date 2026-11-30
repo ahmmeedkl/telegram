@@ -56,6 +56,7 @@ class Database:
                 max_concurrent INTEGER DEFAULT 2,
                 storage_limit_mb INTEGER DEFAULT 2048,
                 auto_cleanup INTEGER DEFAULT 1,
+                large_file_mode TEXT DEFAULT 'ask',
                 notifications_enabled INTEGER DEFAULT 1,
                 result_display TEXT DEFAULT 'detailed',
                 language TEXT DEFAULT 'ar',
@@ -161,6 +162,7 @@ class Database:
             "subtitle_lang": "TEXT DEFAULT 'ar'",
             "naming_template": "TEXT DEFAULT '{index}_{title}_{quality}'",
             "storage_limit_mb": "INTEGER DEFAULT 500",
+            "large_file_mode": "TEXT DEFAULT 'ask'",
             "notifications_enabled": "INTEGER DEFAULT 1",
         }
         for col, ddl in migrations.items():
@@ -221,6 +223,7 @@ class Database:
             "max_concurrent",
             "storage_limit_mb",
             "auto_cleanup",
+            "large_file_mode",
             "notifications_enabled",
             "result_display",
             "language",

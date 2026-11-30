@@ -169,13 +169,44 @@ async def file_action_callback(update: Update, context: ContextTypes.DEFAULT_TYP
 
     if action == "file_send":
         await query.answer("جاري الإرسال...")
-        with fpath.open("rb") as fh:
-            if fpath.suffix.lower() in (".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg"):
-                await context.bot.send_audio(chat_id=query.message.chat_id, audio=fh, read_timeout=120, write_timeout=300)  # type: ignore[union-attr]
-            elif fpath.suffix.lower() in (".mp4", ".mkv", ".webm"):
-                await context.bot.send_video(chat_id=query.message.chat_id, video=fh, supports_streaming=True, read_timeout=120, write_timeout=300)  # type: ignore[union-attr]
+        fsize = fpath.stat().st_size
+        mtproto = context.application.bot_data.get("mtproto")
+        is_audio = fpath.suffix.lower() in (".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg")
+        is_video = fpath.suffix.lower() in (".mp4", ".mkv", ".webm")
+
+        if fsize > 48 * 1024 * 1024 and not config.has_local_bot_api:
+            if mtproto and mtproto.is_configured():
+                try:
+                    user_rec = await db.get_user(user_id) or {}
+                    await mtproto.send_full_media(
+                        bot=context.bot,
+                        chat_id=query.message.chat_id,  # type: ignore[union-attr]
+                        file_path=fpath,
+                        caption=f"📤 <b>{esc(fpath.name)}</b>",
+                        title=fpath.stem,
+                        mode="audio" if is_audio else "video",
+                        username=str(user_rec.get("username") or ""),
+                    )
+                    return
+                except Exception as exc:
+                    await query.edit_message_text(f"❌ تعذر الرفع الكامل: {esc(str(exc))}", parse_mode=ParseMode.HTML)
+                    return
+            if is_video and conv.is_ffmpeg_available():
+                await query.edit_message_text("🗜️ حجم الملف يتجاوز 48MB؛ جاري ضغطه لإرساله كفيديو واحد كامل...")
+                fpath = await conv.compress_to_target_mb(fpath, target_mb=44.0, max_allowed_mb=48.0)
             else:
-                await context.bot.send_document(chat_id=query.message.chat_id, document=fh, read_timeout=120, write_timeout=300)  # type: ignore[union-attr]
+                await query.edit_message_text(
+                    "⚠️ حجم الملف يتجاوز حد سيرفر تيليجرام العادي (50MB). فعّل وضع 2GB أو اضغط الفيديو أولًا."
+                )
+                return
+
+        with fpath.open("rb") as fh:
+            if is_audio:
+                await context.bot.send_audio(chat_id=query.message.chat_id, audio=fh, read_timeout=300, write_timeout=600)  # type: ignore[union-attr]
+            elif is_video:
+                await context.bot.send_video(chat_id=query.message.chat_id, video=fh, supports_streaming=True, read_timeout=300, write_timeout=600)  # type: ignore[union-attr]
+            else:
+                await context.bot.send_document(chat_id=query.message.chat_id, document=fh, read_timeout=300, write_timeout=600)  # type: ignore[union-attr]
 
 
 async def subtitle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
