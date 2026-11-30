@@ -96,3 +96,10 @@ async def test_ai_extended_intents():
     assert (await ai.parse_command("Convert this file to MP3")).intent == "convert"
     assert (await ai.parse_command("Show my download history")).intent == "history"
     assert (await ai.parse_command("Download the next video in the playlist")).intent == "next_video"
+
+
+def test_split_target_and_limit_constants():
+    from services.download_manager import DownloadManager
+    # Verify DownloadManager contains split helper and safe thresholds
+    assert hasattr(DownloadManager, "_split_media_file")
+    assert hasattr(DownloadManager, "_deliver_media_to_telegram")

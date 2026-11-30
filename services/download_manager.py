@@ -524,26 +524,98 @@ class DownloadManager:
         caption: str,
         size_bytes: int,
     ) -> None:
-        """Send file directly, or auto-split into <=45MB parts if Telegram Bot API 50MB limit is hit."""
+        """Send file directly if <= 48MB. If > 48MB (or if network drops), auto-split with FFmpeg into safe <= 45MB parts."""
+        # Telegram Bot API hard limit is 50MB. We use 48MB as an absolute safety threshold.
+        telegram_limit_bytes = 48 * 1024 * 1024
+
+        if size_bytes > telegram_limit_bytes:
+            if not ConversionService.is_ffmpeg_available():
+                raise ValueError(
+                    f"حجم الملف ({format_size(size_bytes)}) أكبر من حد تيليجرام للبوتات (50MB).\n"
+                    "يرجى تثبيت FFmpeg لتقسيم الملف تلقائيًا أو اختيار جودة أقل (مثل 480p أو تحميل الصوت فقط)."
+                )
+
+            if task.message_id:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=task.chat_id,
+                        message_id=task.message_id,
+                        text=(
+                            f"✂️ <b>حجم الملف ({format_size(size_bytes)}) أكبر من حد تيليجرام (50MB).</b>\n"
+                            "جاري تقسيم الفيديو تلقائيًا بأعلى جودة وإرساله كأجزاء مرتبة..."
+                        ),
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+
+            parts = await self._split_media_file(file_path, size_bytes, target_part_mb=25)
+            total_parts = len(parts)
+
+            for idx, part in enumerate(parts, start=1):
+                part_size = part.stat().st_size
+                if task.message_id:
+                    try:
+                        await bot.edit_message_text(
+                            chat_id=task.chat_id,
+                            message_id=task.message_id,
+                            text=(
+                                f"📤 <b>جاري إرسال الجزء {idx} من {total_parts}...</b>\n"
+                                f"📦 حجم الجزء: {format_size(part_size)}"
+                            ),
+                            parse_mode=ParseMode.HTML,
+                        )
+                    except Exception:
+                        pass
+                try:
+                    await bot.send_chat_action(
+                        chat_id=task.chat_id,
+                        action=ChatAction.UPLOAD_VOICE if task.mode == "audio" else ChatAction.UPLOAD_VIDEO,
+                    )
+                except Exception:
+                    pass
+
+                part_caption = f"{caption}\n🧩 <b>الجزء {idx}/{total_parts}</b> ({format_size(part_size)})"
+                await self._send_single_file(bot, task, part, f"{title} ({idx}/{total_parts})", part_caption)
+
+            # Cleanup split part files to conserve space
+            for part in parts:
+                try:
+                    part.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            return
+
+        # Direct single-file upload when file is <= 48MB
         try:
             await self._send_single_file(bot, task, file_path, title, caption)
             return
-        except (BadRequest, NetworkError) as exc:
+        except (BadRequest, NetworkError, TimedOut, httpx.HTTPError) as exc:
             err_lower = str(exc).lower()
-            if not any(k in err_lower for k in ("too big", "entity too large", "413", "file must be non-empty")):
+            is_too_big = any(k in err_lower for k in ("too big", "entity too large", "413", "file must be non-empty"))
+            is_large_net_drop = size_bytes > 20 * 1024 * 1024 and (
+                isinstance(exc, (NetworkError, TimedOut, httpx.HTTPError))
+            )
+            if not is_too_big and not is_large_net_drop:
                 raise
 
         if not ConversionService.is_ffmpeg_available():
             raise ValueError(
-                f"حجم الملف ({format_size(size_bytes)}) يتجاوز حد Telegram القياسي (50 MB). "
+                f"حجم الملف ({format_size(size_bytes)}) كبير أو الاتصال غير مستقر. "
                 "ثبّت FFmpeg لتقسيم الملف تلقائيًا أو اختر جودة أقل."
             )
 
-        # Auto-split into ~45MB segments using FFmpeg
-        parts = await self._split_media_file(file_path, size_bytes)
+        parts = await self._split_media_file(file_path, size_bytes, target_part_mb=25)
         for idx, part in enumerate(parts, start=1):
-            part_caption = f"{caption}\n🧩 الجزء <b>{idx}/{len(parts)}</b>"
+            part_size = part.stat().st_size
+            part_caption = f"{caption}\n🧩 <b>الجزء {idx}/{len(parts)}</b> ({format_size(part_size)})"
             await self._send_single_file(bot, task, part, f"{title} ({idx}/{len(parts)})", part_caption)
+
+        for part in parts:
+            try:
+                part.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     @staticmethod
     async def _send_single_file(
@@ -560,8 +632,10 @@ class DownloadManager:
                             title=truncate(title, 60),
                             caption=caption,
                             parse_mode=ParseMode.HTML,
-                            read_timeout=180,
-                            write_timeout=360,
+                            read_timeout=300,
+                            write_timeout=600,
+                            connect_timeout=60,
+                            pool_timeout=60,
                         )
                     else:
                         await bot.send_video(
@@ -570,8 +644,10 @@ class DownloadManager:
                             caption=caption,
                             parse_mode=ParseMode.HTML,
                             supports_streaming=True,
-                            read_timeout=180,
-                            write_timeout=360,
+                            read_timeout=300,
+                            write_timeout=600,
+                            connect_timeout=60,
+                            pool_timeout=60,
                         )
                 return
             except (NetworkError, TimedOut, httpx.HTTPError) as exc:
@@ -586,22 +662,33 @@ class DownloadManager:
             raise last_exc
 
     @staticmethod
-    async def _split_media_file(file_path: Path, size_bytes: int, max_part_mb: int = 45) -> List[Path]:
-        """Split a large media file into <=45MB parts using FFmpeg stream copy."""
-        num_parts = max(2, int((size_bytes / (max_part_mb * 1024 * 1024)) + 1))
-        # Probe duration with ffprobe/ffmpeg or estimate segment_time
-        probe = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1", str(file_path),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        out, _ = await probe.communicate()
+    async def _split_media_file(file_path: Path, size_bytes: int, target_part_mb: int = 25) -> List[Path]:
+        """Split a large media file into safe <= 45MB parts using FFmpeg stream copy."""
+        num_parts = max(2, int((size_bytes / (target_part_mb * 1024 * 1024)) + 1))
+        dur = 600.0
         try:
-            dur = float(out.decode().strip())
-        except ValueError:
-            dur = 600.0
-        seg_time = max(30, int(dur / num_parts))
-        pattern = str(file_path.with_name(f"{file_path.stem}_part%03d{file_path.suffix}"))
+            probe = await asyncio.create_subprocess_exec(
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", str(file_path),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, _ = await probe.communicate()
+            val = float(out.decode().strip())
+            if val > 0:
+                dur = val
+        except Exception:
+            pass
+
+        seg_time = max(20, int(dur / num_parts))
+
+        # Clean existing parts if any
+        for old in file_path.parent.glob(f"{file_path.stem}_part*{file_path.suffix}"):
+            try:
+                old.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        pattern = str(file_path.parent / f"{file_path.stem}_part%03d{file_path.suffix}")
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-y", "-i", str(file_path), "-c", "copy", "-map", "0",
             "-segment_time", str(seg_time), "-f", "segment", "-reset_timestamps", "1",
@@ -610,6 +697,9 @@ class DownloadManager:
         )
         await proc.communicate()
         parts = sorted(file_path.parent.glob(f"{file_path.stem}_part*{file_path.suffix}"))
+        if not parts:
+            raise ValueError("تعذر تقسيم الملف الكبير تلقائيًا.")
+        return parts
         if not parts:
             raise ValueError("تعذر تقسيم الملف الكبير تلقائيًا.")
         return parts

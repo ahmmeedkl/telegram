@@ -6,6 +6,7 @@ import time
 
 from telegram import Update
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
+from telegram.request import HTTPXRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -112,12 +113,28 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 
 def build_application() -> Application:
     config.validate()
+    request_config = HTTPXRequest(
+        connection_pool_size=20,
+        connect_timeout=60.0,
+        read_timeout=300.0,
+        write_timeout=600.0,
+        pool_timeout=60.0,
+        media_write_timeout=600.0,
+        http_version="1.1",
+    )
+    get_updates_request = HTTPXRequest(
+        connection_pool_size=10,
+        connect_timeout=30.0,
+        read_timeout=60.0,
+        write_timeout=60.0,
+        pool_timeout=30.0,
+        http_version="1.1",
+    )
     app = (
         Application.builder()
         .token(config.telegram_bot_token)
-        .connect_timeout(30)
-        .read_timeout(120)
-        .write_timeout(300)
+        .request(request_config)
+        .get_updates_request(get_updates_request)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
