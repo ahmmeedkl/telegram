@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+import httpx
 from telegram import Update
 from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.request import HTTPXRequest
@@ -106,7 +107,10 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
     if isinstance(err, BadRequest) and "Message is not modified" in str(err):
         return
     if isinstance(err, (NetworkError, TimedOut, RetryAfter)):
-        logger.warning("Transient Telegram network/rate-limit issue: %s", err)
+        if update is None:
+            logger.debug("Temporary Telegram polling reconnect (%s); auto-retrying cleanly.", err)
+        else:
+            logger.warning("Transient Telegram network/rate-limit issue: %s", err)
         return
 
     logger.exception("Unhandled exception: %s", err)
@@ -132,14 +136,22 @@ def build_application() -> Application:
         pool_timeout=60.0,
         media_write_timeout=600.0,
         http_version="1.1",
+        httpx_kwargs={
+            "transport": httpx.AsyncHTTPTransport(retries=3),
+            "limits": httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=15.0),
+        },
     )
     get_updates_request = HTTPXRequest(
         connection_pool_size=10,
-        connect_timeout=30.0,
-        read_timeout=60.0,
-        write_timeout=60.0,
+        connect_timeout=45.0,
+        read_timeout=45.0,
+        write_timeout=45.0,
         pool_timeout=30.0,
         http_version="1.1",
+        httpx_kwargs={
+            "transport": httpx.AsyncHTTPTransport(retries=3),
+            "limits": httpx.Limits(max_connections=10, max_keepalive_connections=2, keepalive_expiry=15.0),
+        },
     )
     builder = (
         Application.builder()
@@ -213,7 +225,13 @@ def main() -> None:
         try:
             app = build_application()
             logger.info("Starting Telegram AI Smart Media Bot...")
-            app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+            app.run_polling(
+                allowed_updates=Update.ALL_TYPES,
+                drop_pending_updates=True,
+                bootstrap_retries=-1,
+                timeout=20,
+                poll_interval=0.5,
+            )
             break
         except (KeyboardInterrupt, SystemExit):
             logger.info("Bot stopped by user.")
